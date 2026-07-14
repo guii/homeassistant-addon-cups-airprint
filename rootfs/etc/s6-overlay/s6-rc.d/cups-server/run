@@ -62,10 +62,13 @@ generate_cert() {
     echo "${short_host}" > /config/cups/ssl/.cn-used
 }
 
-if [ ! -f /config/cups/ssl/server.crt ] || [ ! -f /config/cups/ssl/server.key ]; then
+# Regenerate when: no cert/key, OR no .cn-used marker (cert predates this script,
+# e.g. the old auto-generated CN=homeassistant cert from upstream), OR hostname
+# changed since the cert was made.
+if [ ! -f /config/cups/ssl/server.crt ] || [ ! -f /config/cups/ssl/server.key ] \
+    || [ ! -f /config/cups/ssl/.cn-used ]; then
     generate_cert
-elif [ -f /config/cups/ssl/.cn-used ] \
-    && [ "$(cat /config/cups/ssl/.cn-used)" != "$(hostname -s 2>/dev/null)" ]; then
+elif [ "$(cat /config/cups/ssl/.cn-used)" != "$(hostname -s 2>/dev/null)" ]; then
     bashio::log.warning "Hostname changed since cert was generated - regenerating"
     generate_cert
 fi
