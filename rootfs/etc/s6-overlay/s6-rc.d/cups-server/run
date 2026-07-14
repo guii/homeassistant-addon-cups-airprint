@@ -13,5 +13,62 @@ if [ ! -d /config/cups ]; then cp -v -R /etc/cups /config; fi
 rm -v -fR /etc/cups
 ln -v -sf /config/cups /etc/cups
 
+# Persist the print spool so queued jobs survive an addon restart (the recovery
+# path restarts the addon to wake a sleeping printer; with this, the pending job
+# is retried and prints instead of being lost). CUPS requires root:lp mode 1770.
+mkdir -p /config/spool/cups
+chown root:lp /config/spool/cups 2>/dev/null || true
+chmod 1770 /config/spool/cups 2>/dev/null || true
+if [ -d /var/spool/cups ] && [ ! -L /var/spool/cups ]; then
+    cp -an /var/spool/cups/. /config/spool/cups/ 2>/dev/null || true
+    rm -rf /var/spool/cups
+fi
+[ -L /var/spool/cups ] || ln -s /config/spool/cups /var/spool/cups
+
+# ---------------------------------------------------------------------------
+# Generate a TLS certificate with SANs that match every name the printer is
+# discovered as (avahi advertises this container's hostname as <host>.local).
+# macOS/iOS reject IPPS otherwise ("Unable to communicate with the printer").
+# Regenerated only when missing or when the hostname has changed.
+# ---------------------------------------------------------------------------
+generate_cert() {
+    mkdir -p /config/cups/ssl
+    chmod 700 /config/cups/ssl
+
+    local short_host long_host san_ips san_line
+    short_host="$(hostname -s 2>/dev/null || echo cups)"
+    long_host="${short_host}.local"
+
+    # host_network=true means hostname -I returns the HOST's IPs (incl. LAN)
+    san_ips=""
+    for ip in $(hostname -I 2>/dev/null); do
+        san_ips="${san_ips},IP:${ip}"
+    done
+
+    san_line="subjectAltName=DNS:${short_host},DNS:${long_host},DNS:homeassistant,DNS:homeassistant.local,DNS:localhost${san_ips}"
+
+    bashio::log.info "Generating AirPrint TLS certificate (CN=${short_host}, SAN: ${long_host}, homeassistant.local${san_ips})"
+
+    openssl req -x509 -newkey rsa:2048 -nodes -sha256 \
+        -keyout /config/cups/ssl/server.key \
+        -out /config/cups/ssl/server.crt \
+        -days 3650 \
+        -subj "/CN=${short_host}/O=Home Assistant CUPS" \
+        -addext "${san_line}" >/dev/null 2>&1 \
+        || bashio::log.error "openssl cert generation failed - CUPS will use its default self-signed cert"
+
+    chmod 600 /config/cups/ssl/server.key
+    chmod 644 /config/cups/ssl/server.crt
+    echo "${short_host}" > /config/cups/ssl/.cn-used
+}
+
+if [ ! -f /config/cups/ssl/server.crt ] || [ ! -f /config/cups/ssl/server.key ]; then
+    generate_cert
+elif [ -f /config/cups/ssl/.cn-used ] \
+    && [ "$(cat /config/cups/ssl/.cn-used)" != "$(hostname -s 2>/dev/null)" ]; then
+    bashio::log.warning "Hostname changed since cert was generated - regenerating"
+    generate_cert
+fi
+
 bashio::log.info "Starting cupsd"
 exec cupsd -f

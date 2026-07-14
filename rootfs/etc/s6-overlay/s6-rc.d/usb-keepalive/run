@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bashio
+
+# USB keepalive: periodically reads the printer's USB descriptors (including its
+# IEEE 1284 Device ID) so the printer sees continuous bus activity and never
+# enters its idle power-save. A sleeping HL-2030 fully drops off the USB bus
+# (new device number on wake), which leaves CUPS's libusb handle stale and is
+# why printing only works right after a CUPS restart.
+
+VIDPID="$(bashio::config 'printer_vidpid')"
+INTERVAL="$(bashio::config 'keepalive_interval')"
+
+bashio::log.info "USB keepalive: poking printer ${VIDPID} every ${INTERVAL}s"
+
+while true; do
+    sleep "${INTERVAL}"
+    # -v forces a full descriptor read (device + config + IEEE 1284 Device ID),
+    # which is real printer-class USB activity. Output discarded. Non-fatal if
+    # the device is momentarily absent (CUPS has it claimed, or printer asleep).
+    if lsusb -v -d "${VIDPID}" >/dev/null 2>&1; then
+        : # poked ok
+    fi
+done

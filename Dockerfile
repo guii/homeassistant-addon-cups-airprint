@@ -36,6 +36,8 @@ RUN apt update \
         bash-completion \
         procps \
         whois \
+        openssl \
+        usbutils \
     && apt clean -y \
     && rm -rf /var/lib/apt/lists/*
 
@@ -61,6 +63,7 @@ RUN useradd \
 
 EXPOSE 631
 
-RUN chmod a+x /run.sh
+RUN chmod a+x /run.sh \
+    && chmod -R a+x /etc/s6-overlay/s6-rc.d/*/run
 
 CMD ["/run.sh"]

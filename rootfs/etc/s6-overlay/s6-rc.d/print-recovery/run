@@ -1,0 +1,65 @@
+#!/usr/bin/with-contenv bashio
+
+# Print recovery: safety net for when the keepalive didn't prevent a sleep
+# (printer powered off, idle longer than expected, etc.). Restarts this addon
+# via the Supervisor API ONLY when a job is pending AND the printer is
+# genuinely absent from the USB bus (i.e. asleep/disconnected) - so a long but
+# healthy print never triggers a restart. A container restart forces a USB bus
+# reset that wakes the printer and makes cupsd do a fresh libusb scan - the
+# same thing the user does manually today.
+
+ENABLED="$(bashio::config 'recovery_enabled')"
+
+if [ "${ENABLED}" != "true" ]; then
+    bashio::log.info "Print recovery disabled, exiting"
+    exit 0
+fi
+
+VIDPID="$(bashio::config 'printer_vidpid')"
+THRESHOLD="$(bashio::config 'recovery_threshold')"
+# Poll at half the threshold, react within ~threshold of the stall.
+POLL=$(( THRESHOLD / 2 ))
+[ "${POLL}" -lt 15 ] && POLL=15
+REQUIRED_CYCLES=$(( (THRESHOLD + POLL - 1) / POLL ))
+
+bashio::log.info "Print recovery: watching for jobs stuck while printer ${VIDPID} is off USB (poll ${POLL}s, threshold ~${THRESHOLD}s)"
+
+stuck_cycles=0
+
+self_slug() {
+    local slug
+    slug="$(curl -sf -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+        "http://supervisor/addons/self/info" 2>/dev/null \
+        | grep -oE '"slug"[[:space:]]*:[[:space:]]*"[^"]+"' \
+        | grep -oE '"[^"]+"$' | tr -d '"')"
+    if [ -z "${slug}" ]; then
+        slug="$(hostname -s | tr '-' '_')"
+    fi
+    echo "${slug}"
+}
+
+while true; do
+    sleep "${POLL}"
+
+    # Stuck = a job is pending AND the printer is not on the USB bus (asleep).
+    # A busy-but-healthy printer shows up in lsusb, so long prints are safe.
+    if [ -n "$(lpstat -o 2>/dev/null)" ] && ! lsusb -d "${VIDPID}" >/dev/null 2>&1; then
+        stuck_cycles=$((stuck_cycles + 1))
+        if [ "${stuck_cycles}" -ge "${REQUIRED_CYCLES}" ]; then
+            stuck_cycles=0
+            bashio::log.warning \
+                "Job pending but printer ${VIDPID} absent from USB for ~${THRESHOLD}s - restarting addon to wake/re-enumerate it"
+            SLUG="$(self_slug)"
+            if [ -n "${SLUG}" ] && [ -n "${SUPERVISOR_TOKEN}" ]; then
+                curl -sf -X POST -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+                    "http://supervisor/addons/${SLUG}/restart" >/dev/null 2>&1 || true
+                sleep 120  # killed by restart; safety net
+            else
+                bashio::log.error \
+                    "Cannot self-restart (no slug or SUPERVISOR_TOKEN). Set recovery_enabled=false to silence."
+            fi
+        fi
+    else
+        stuck_cycles=0
+    fi
+done

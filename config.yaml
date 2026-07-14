@@ -1,7 +1,7 @@
 name: CUPS
-version: "1.8"
+version: "1.9"
 slug: cupsik
-description: A CUPS print server with working AirPrint
+description: CUPS print server with working AirPrint, USB keepalive, and self-healing
 arch:
   - amd64
   - aarch64
@@ -18,3 +18,13 @@ ports_description:
 # ingress: false
 map:
   - addon_config:rw
+options:
+  printer_vidpid: "04f9:0027"
+  keepalive_interval: 120
+  recovery_threshold: 90
+  recovery_enabled: true
+schema:
+  printer_vidpid: "match(^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$)"
+  keepalive_interval: "int(30,3600)"
+  recovery_threshold: "int(30,3600)"
+  recovery_enabled: bool
